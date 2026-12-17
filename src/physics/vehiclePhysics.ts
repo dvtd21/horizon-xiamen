@@ -2,7 +2,10 @@ import type { ControlInput, VehicleSpec, VehicleState, WeatherConfig } from '../
 import type { SplineTrack, TrackProjection } from './splineTrack';
 
 const G = 9.81;
+const SHIFT_SPEED = [64, 106, 151, 198, 245, 292, 360];
 const TAU = Math.PI * 2;
+const SCRAPE_GRACE = 0.4;
+const SCRAPE_RAMP = 1.1;
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(v, max));
 const angle = (rad: number) => Math.atan2(Math.sin(rad), Math.cos(rad));
 const approach = (v: number, goal: number, rate: number, dt: number) =>
@@ -17,6 +20,9 @@ export class VehiclePhysics {
   private rearGripReduced = false;
   private driftGrace = 0;
   private scrapeTime = 0;
+  private impactYawRate = 0;
+  private boostPressure = 0;
+  private sustainedContact = 0;
   private recovery?: { time: number; offset: number; height: number; yaw: number; pitch: number; roll: number };
 
   constructor(private readonly track: SplineTrack, private readonly spec: VehicleSpec, private weather: WeatherConfig) {
@@ -59,7 +65,8 @@ export class VehiclePhysics {
     } : undefined;
     this.brakeHeld = this.reversing = this.rearGripReduced = false;
     this.driftGrace = 0;
-    this.scrapeTime = 0;
+    this.scrapeTime = this.impactYawRate = this.boostPressure = 0;
+    this.sustainedContact = 0;
     this.springRates.fill(0);
     s.velocity = { x: 0, y: 0, z: 0 };
     s.speedMs = s.speedKmh = s.airTimeSec = s.steerAngleRad = s.wallHitIntensity = 0;
@@ -105,7 +112,14 @@ export class VehiclePhysics {
     const lastZone = s.currentZone;
     s.wallHitIntensity = Math.max(0, s.wallHitIntensity - dt * 3);
     this.scrapeTime = Math.max(0, this.scrapeTime - dt);
+    // Micro-bounces briefly separate the car from the rail. Build pressure
+    // over repeated contacts and release it twice as fast when steering away.
+    this.sustainedContact = clamp(
+      this.sustainedContact + (this.scrapeTime > 0 ? dt : -2 * dt), 0, SCRAPE_GRACE + SCRAPE_RAMP
+    );
     this.drive(dt, input);
+    s.heading = angle(s.heading + this.impactYawRate * dt);
+    this.impactYawRate *= Math.exp(-dt * 10);
     s.position.x += s.velocity.x * dt;
     s.position.z += s.velocity.z * dt;
     this.road = this.track.project(s.position.x, s.position.z);
@@ -127,8 +141,15 @@ export class VehiclePhysics {
     s.driftAngleDeg = s.speedMs < 0.5 ? 0 : Math.atan2(lateral, Math.abs(forward)) * 180 / Math.PI;
     this.scoreDrift(dt, forward, input.handbrake);
     s.wheelSpinRad = (s.wheelSpinRad + forward * dt / 0.34) % TAU;
-    s.gear = forward < -0.1 ? -1 : Math.min(7, 1 + Math.floor(s.speedKmh / 46));
-    s.rpm = clamp(900 + (s.speedKmh - 46 * Math.max(0, s.gear - 1)) * 140, 900, 8500);
+    // Ratio changes keep the engine in its power band. A lower downshift
+    // threshold prevents rapid gear hunting near the upshift speed.
+    const limits = SHIFT_SPEED;
+    let gear = Math.max(1, s.gear);
+    while (gear < limits.length && s.speedKmh > limits[gear - 1]) gear++;
+    while (gear > 1 && s.speedKmh < limits[gear - 2] * 0.83) gear--;
+    s.gear = forward < -0.1 ? -1 : gear;
+    const target = Math.max(900 + clamp(input.throttle || 0, 0, 1) * 1050, 7800 * s.speedKmh / limits[gear - 1]);
+    s.rpm = approach(s.rpm, clamp(target, 900, 8500), 22, dt);
   }
 
   private drive(dt: number, input: ControlInput) {
@@ -144,6 +165,7 @@ export class VehiclePhysics {
     s.steerAngleRad = approach(s.steerAngleRad, steer * p.maxSteerRad, p.steerResponse, dt);
     s.isNitroActive = false;
     if (!s.isGrounded) {
+      this.boostPressure = 0;
       v.x += weather.windLateralForce * dt;
       return;
     }
@@ -159,6 +181,7 @@ export class VehiclePhysics {
     const power = direction === 1 ? throttle : (this.reversing ? brake * 0.45 : 0);
     const boost = input.nitro && direction === 1 && !brake && !input.handbrake && s.nitroAmount > 0;
     s.isNitroActive = boost;
+    this.boostPressure = boost ? approach(this.boostPressure, 1, 15, dt) : 0;
     const boostRatio = boost ? Math.min(1, s.nitroAmount / (p.nitroDrainPerSec * dt)) : 0;
     s.nitroAmount = Math.max(0, s.nitroAmount - p.nitroDrainPerSec * dt * boostRatio);
 
@@ -167,15 +190,15 @@ export class VehiclePhysics {
     const limit = (direction < 0 ? p.reverseMaxSpeedKmh :
       p.maxSpeedKmh + (boost ? p.nitroTopSpeedBonusKmh : 0)) / 3.6;
     const ratio = s.speedMs / limit;
-    // Short-lived contact friction prevents sustained wall riding from
-    // acting as free steering, without removing tangential speed on impact.
-    const scrape = this.scrapeTime > 0 ? 0.42 * s.speedMs : 0;
+    // One glancing hit lasts 0.12 s and stays within the grace period.
+    const friction = 0.39 + 1.19 * Math.max(0, this.sustainedContact - SCRAPE_GRACE) / SCRAPE_RAMP;
+    const scrape = this.scrapeTime > 0 ? friction * s.speedMs : 0;
     const drag = 0.55 + scrape + 0.00072 * massScale * weather.dragMultiplier * s.speedMs ** 2;
     const force = power * p.engineAccel * Math.min(1, grip) * Math.max(0, 1 - 0.72 * ratio ** 2);
     const incline = this.road.normal;
     const slope = (incline.x * Math.sin(s.heading) + incline.z * Math.cos(s.heading)) * direction;
     const accel = (braking ? -p.brakeDecel * grip * (direction > 0 ? brake : throttle) :
-      force + boostRatio * p.nitroAccelBonus) - drag + G * slope
+      force + boostRatio * this.boostPressure * p.nitroAccelBonus) - drag + G * slope
       - (input.handbrake ? (Math.abs(steer) > 0.1 ? 5 : 18) : 0);
     const speed = Math.max(0, Math.min(Math.max(limit, s.speedMs - 12 * dt), s.speedMs + accel * dt));
     if (speed < 0.1 && !power && !boost) {
@@ -202,7 +225,14 @@ export class VehiclePhysics {
   private resolveWall() {
     const s = this.state;
     const { position, tangent, right, lateralOffset, width } = this.road;
-    const limit = (width - this.spec.visuals.width) / 2;
+    // Project a rounded rectangle onto the rail normal. The nose and rear
+    // quarters reach the wall earlier than the centre in an oblique slide.
+    const yaw = angle(s.heading - Math.atan2(tangent.x, tangent.z));
+    const { width: body, length } = this.spec.visuals;
+    const radius = 0.32;
+    const extent = radius + (body/2-radius)*Math.abs(Math.cos(yaw))
+      + (length/2-radius)*Math.abs(Math.sin(yaw));
+    const limit = (width/2 - extent - 0.08);
     if (Math.abs(lateralOffset) <= limit) return;
     const side = Math.sign(lateralOffset);
     const offset = side * (limit - 0.015);
@@ -217,17 +247,35 @@ export class VehiclePhysics {
     const v = s.velocity;
     const outward = nx * v.x + nz * v.z;
     if (outward <= 0) return;
-    const severity = Math.min(1, outward / 30);
+    const severity = Math.min(1, outward / 19);
+    const along = tx * v.x + tz * v.z;
+    const mass = this.spec.physics.massKg;
+    // Normal impulse plus Coulomb-limited tangential drag. Restitution
+    // decreases for hard hits to represent energy absorbed by the barrier.
+    const restitution = 0.32 - 0.16 * severity;
+    const impulse = mass * (1 + restitution) * outward;
+    const tangentLoss = Math.min(Math.abs(along)*0.19, 0.165*impulse/mass);
+    const retained = along - Math.sign(along)*tangentLoss;
+    const rebound = outward - impulse/mass;
+    v.x = tx * retained + nx * rebound;
+    v.z = tz * retained + nz * rebound;
     this.scrapeTime = 0.12;
-    const along = (tx * v.x + tz * v.z) * (1 - 0.12 * severity);
-    const rebound = -0.24 * outward;
-    v.x = tx * along + nx * rebound;
-    v.z = tz * along + nz * rebound;
     s.wallHitIntensity = Math.max(s.wallHitIntensity, severity);
-    // Guide the nose out of the barrier, including nearly head-on impacts.
-    const facing = tx * Math.sin(s.heading) + tz * Math.cos(s.heading) < -0.05 ? -1 : 1;
-    const parallel = Math.atan2(tx * facing, tz * facing);
-    s.heading = angle(parallel + clamp(angle(s.heading - parallel) * 0.28, -0.14, 0.14));
+
+    const facing = Math.cos(yaw) >= 0 ? 1 : -1;
+    const parallel = Math.atan2(tx*facing,tz*facing);
+    const error = angle(s.heading-parallel);
+    const inertia = mass*(length*length+body*body)/12;
+    // A front contact levers the nose away. Reverse and rear-quarter
+    // contacts use the opposite arm. Limit the kick so steering recovers.
+    const arm = clamp(-Math.sin(error)*length*1.4,-length*0.38,length*0.38);
+    this.impactYawRate = clamp(this.impactYawRate + impulse * arm / inertia, -2.25, 2.25);
+    s.heading = angle(parallel + clamp(error*(1-0.46*severity), -0.58, 0.58));
+    for (let i=0;i<4;i++) {
+      const loaded = (i%2 ? 1 : -1) === side*facing;
+      const front = (i<2) === (along*facing >= 0);
+      this.springRates[i] += (loaded ? 1 : -1) * (front ? 14 : 7) * severity;
+    }
   }
 
   private verticalMotion(dt: number, enterRamp: boolean) {

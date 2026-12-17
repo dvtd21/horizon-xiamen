@@ -1,0 +1,26 @@
+Horizon Xiamen Coast · 实景贴图署名
+
+以下照片来自 Wikimedia Commons，已等比缩放并压缩为游戏贴图。
+建筑与山林使用局部 UV 映射及实时光照。各照片及相应贴图改编沿用所列许可。
+
+siming.jpg
+《思明演武大桥 4》 · Liuxingy · CC BY-SA 4.0
+https://commons.wikimedia.org/wiki/File:思明演武大桥_4.jpg
+https://creativecommons.org/licenses/by-sa/4.0/
+
+wanshi.jpg
+《厦门万石山上看世茂海峡大厦方向 05》 · Liuxingy · CC BY-SA 4.0
+https://commons.wikimedia.org/wiki/File:厦门万石山上看世茂海峡大厦方向_05.jpg
+https://creativecommons.org/licenses/by-sa/4.0/
+
+yanwu.jpg
+《演武大桥 - Yanwu Bridge - 2013.01 - panoramio》 · rheins · CC BY 3.0
+https://commons.wikimedia.org/wiki/File:演武大桥_-_Yanwu_Bridge_-_2013.01_-_panoramio.jpg
+https://creativecommons.org/licenses/by/3.0/
+
+其他素材 · CC0
+车辆 · Mint · https://mint.gg/free-3d-models/silver-sports-car
+https://mint.gg/free-3d-models/jdm-tuner-sports-car
+https://mint.gg/free-3d-models/electric-hypercar
+实拍天空与路面 · Poly Haven · https://polyhaven.com/license
+怠速层 · domasx2 · https://opengameart.org/content/racing-car-engine-sound-loops

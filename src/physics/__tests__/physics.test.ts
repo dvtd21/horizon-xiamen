@@ -38,6 +38,19 @@ function drive(w: PhysicsWorldAPI, seconds: number, controls: Partial<ControlInp
   return w.getVehicleState();
 }
 
+it('upshifts under load without dropping to idle or hunting between gears', () => {
+  const w = world();
+  let s = w.getVehicleState();
+  for (let i = 0; i < 300 && s.gear === 1; i++) s = drive(w, 1 / 60);
+  expect(s.gear).toBe(2);
+  const before = s.rpm;
+  const after = drive(w, 0.16);
+  expect(after.gear).toBe(2);
+  expect(after.rpm).toBeLessThan(before);
+  expect(after.rpm).toBeGreaterThan(4000);
+  expect(drive(w, 0.12, stop).gear).toBe(2);
+});
+
 describe.each(TRACK_LIST)('$id closed spline', spec => {
   const road = new SplineTrack(spec);
 
@@ -190,6 +203,16 @@ describe('powertrain, steering and weather', () => {
     expect(electric.launch).toBeGreaterThan(drift.launch);
   });
 
+  it('ramps up nitro thrust progressively on the same straight', () => {
+    const a = world(straight), b = world(straight);
+    drive(a, 1);
+    drive(b, 1);
+    const difference = () => drive(a, 0.05, { nitro: true }).speedMs - drive(b, 0.05).speedMs;
+    const first = difference();
+    expect(first).toBeGreaterThan(0);
+    expect(difference() - first).toBeGreaterThan(first);
+  });
+
   it('burns the tank for extra acceleration and top speed, then cuts boost', () => {
     const w = world(straight);
     const normal = drive(w, 1);
@@ -281,6 +304,10 @@ describe('world integration', () => {
         ...s.suspensionCompression];
       if (numbers.some(v => typeof v === 'number' && !Number.isFinite(v))) throw new Error('Non-finite telemetry');
       if (s.wallHitIntensity > previous.wallHitIntensity && ++impacts === 1) {
+        // An oblique nose contact happens before the centre reaches the side-on limit.
+        expect(Math.abs(p.lateralOffset)).toBeLessThan((p.width - gt.visuals.width) / 2 - 0.15);
+        const wheel = side === 1 ? 1 : 0;
+        expect(s.suspensionCompression[wheel]).toBeGreaterThan(previous.suspensionCompression[wheel]);
         expect(dot(s.velocity, p.right) * side).toBeLessThan(0);
         expect(dot(s.velocity, p.tangent)).toBeGreaterThan(dot(previous.velocity, p.tangent) * 0.8);
         expect(s.speedMs).toBeLessThan(previous.speedMs);
@@ -291,6 +318,9 @@ describe('world integration', () => {
     expect(penetration).toBeLessThanOrEqual(0.0001);
     expect(previous.speedMs).toBeGreaterThan(10);
     expect(previous.trackProgress).toBeGreaterThan(0.08);
+    const escape = drive(w, 0.85, { steer: -side });
+    expect(Math.abs(escape.lateralOffset)).toBeLessThan(Math.abs(previous.lateralOffset) - 2);
+    expect(escape.speedMs).toBeGreaterThan(previous.speedMs + 5);
   });
 
   it.each(TRACK_LIST)('drives $id through all gates, including launches and damped landings', spec => {
@@ -342,6 +372,13 @@ describe('world integration', () => {
     expect(world().getTrackRecord(spec.id)?.bestLapTimeMs).toBe(finish.lastLapTimeMs);
     drive(w, 1);
     expect(w.getLapProgress()).toEqual(finish);
+
+    // Full throttle without steering must lose to the conservative 28 m/s
+    // driver above. A continuous guardrail used to produce faster records.
+    w.resetRace();
+    drive(w, finish.totalRaceTimeMs / 1000, {}, 120);
+    expect(w.getLapProgress().isFinished).toBe(false);
+    expect(w.getVehicleState().trackProgress).toBeLessThan(0.95);
   });
 });
 

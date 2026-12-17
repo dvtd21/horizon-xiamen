@@ -1,9 +1,9 @@
-import { TRACK_LIST } from './data/tracks';
-import { VEHICLE_LIST } from './data/vehicles';
-import { WEATHER_LIST } from './data/weather';
+import './styles.css';
+import { HorizonGameApp } from './app/gameApp';
 
-console.info('Horizon: Xiamen Coast initialized', {
-  tracks: TRACK_LIST.length,
-  vehicles: VEHICLE_LIST.length,
-  weathers: WEATHER_LIST.length
-});
+const appRoot = document.getElementById('app');
+if (!appRoot) {
+  throw new Error('Missing #app root container');
+}
+
+new HorizonGameApp(appRoot);
